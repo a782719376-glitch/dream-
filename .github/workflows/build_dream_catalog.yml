@@ -1,0 +1,70 @@
+name: Build Dream Catalog Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_part_mb:
+        description: "Maximum size per index part in MB (must stay <= 85)"
+        required: false
+        default: "85"
+  schedule:
+    - cron: "15 2 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  assemble-dream-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests==2.32.3
+
+      - name: Run catalog assembler across all 150 entries
+        env:
+          MAX_PART_MB: ${{ inputs.max_part_mb || '85' }}
+        run: python build_dream_catalog.py
+
+      - name: Validate generated outputs and size limits
+        run: |
+          python -c '
+          import glob, json, os
+          max_mb = min(int(os.environ.get("MAX_PART_MB", "85")), 85)
+          data_file = os.path.join("بيانات", "داتا.json")
+          report_file = os.path.join("بيانات", "تقرير_الفهرسة.md")
+          loader_file = os.path.join("بيانات", "تحميل.js")
+          assert os.path.isfile(data_file), "Missing بيانات/داتا.json"
+          assert os.path.isfile(report_file), "Missing بيانات/تقرير_الفهرسة.md"
+          assert os.path.isfile(loader_file), "Missing بيانات/تحميل.js"
+          with open(data_file, "r", encoding="utf-8") as f:
+              payload = json.load(f)
+          assert payload.get("total_entries") == 150, f"Expected 150 entries, got {payload.get(\"total_entries\")}"
+          for p in glob.glob(os.path.join("بيانات", "index-part-*.json")):
+              size_mb = os.path.getsize(p) / (1024 * 1024)
+              assert size_mb <= max_mb, f"{p} exceeds {max_mb} MB ({size_mb:.2f} MB)"
+          print("Validation passed successfully.")
+          '
+
+      - name: Commit and push updated data directory
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add بيانات/
+          if git diff --staged --quiet; then
+            echo "No changes to commit in بيانات/"
+          else
+            git commit -m "Build Dream catalog (150 entries, <=85MB parts, Arabic report)"
+            git push
+          fi
